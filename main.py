@@ -2,6 +2,7 @@ import hmac
 import json
 import os
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -55,6 +56,15 @@ HABIT_FIELDS = [
 ]
 HABIT_FIELDS_BY_KEY = {field["key"]: field for field in HABIT_FIELDS}
 
+# One-off timestamped entries, manually triggered from the app (as opposed to
+# daily_entries' one-per-day cron-prompted rows). Add a field here any time there's a
+# new thing worth capturing about an event.
+EVENT_FIELDS = [
+    {"key": "title", "label": "Title", "type": "text"},
+    {"key": "notes", "label": "Notes", "type": "text", "required": False},
+]
+EVENT_FIELDS_BY_KEY = {field["key"]: field for field in EVENT_FIELDS}
+
 
 def get_habits_db():
     conn = sqlite3.connect(HABITS_DB)
@@ -82,7 +92,28 @@ def init_habits_db():
                 conn.execute(f'ALTER TABLE daily_entries ADD COLUMN "{field["key"]}" {column_type}')
 
 
+def init_events_db():
+    """One row per manually-logged event (id is a GUID, not a date - many per day are
+    fine), one column per EVENT_FIELDS entry. Same add-missing-columns-on-startup
+    approach as init_habits_db."""
+    with get_habits_db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS events (
+                id TEXT PRIMARY KEY,
+                recorded_at TEXT NOT NULL
+            )
+            """
+        )
+        existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(events)")}
+        for field in EVENT_FIELDS:
+            if field["key"] not in existing_columns:
+                column_type = "NUMERIC" if field["type"] == "number" else "TEXT"
+                conn.execute(f'ALTER TABLE events ADD COLUMN "{field["key"]}" {column_type}')
+
+
 init_habits_db()
+init_events_db()
 
 
 def load_subscriptions():
@@ -128,6 +159,11 @@ def send_push(title, body):
 @app.get("/")
 def root():
     return render_template("index.html")
+
+
+@app.get("/events")
+def events_page():
+    return render_template("events.html")
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -216,22 +252,28 @@ def habits_today():
     return {"logged": True, "metrics": metrics}
 
 
+def validate_metrics(metrics, fields_by_key):
+    if not isinstance(metrics, dict) or not metrics:
+        return "invalid metrics"
+    for key, value in metrics.items():
+        field = fields_by_key.get(key)
+        if field is None:
+            return f"invalid metric: {key}"
+        if field["type"] == "number":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return f"invalid metric: {key}"
+        elif not isinstance(value, str):
+            return f"invalid metric: {key}"
+    return None
+
+
 @app.post("/api/habits")
 def save_habits():
     payload = request.get_json(silent=True) or {}
     metrics = payload.get("metrics")
-    if not isinstance(metrics, dict) or not metrics:
-        return {"error": "invalid metrics"}, 400
-
-    for key, value in metrics.items():
-        field = HABIT_FIELDS_BY_KEY.get(key)
-        if field is None:
-            return {"error": f"invalid metric: {key}"}, 400
-        if field["type"] == "number":
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                return {"error": f"invalid metric: {key}"}, 400
-        elif not isinstance(value, str):
-            return {"error": f"invalid metric: {key}"}, 400
+    error = validate_metrics(metrics, HABIT_FIELDS_BY_KEY)
+    if error:
+        return {"error": error}, 400
 
     today = datetime.now(LOCAL_TZ).date().isoformat()
     recorded_at = datetime.now(timezone.utc).isoformat()
@@ -262,6 +304,45 @@ def delete_today_habits():
     with get_habits_db() as conn:
         conn.execute("DELETE FROM daily_entries WHERE entry_date = ?", (today,))
     return {"status": "deleted"}
+
+
+@app.get("/api/events/fields")
+def event_fields():
+    return {"fields": EVENT_FIELDS}
+
+
+@app.get("/api/events")
+def list_events():
+    with get_habits_db() as conn:
+        rows = conn.execute("SELECT * FROM events ORDER BY recorded_at DESC").fetchall()
+    events = []
+    for row in rows:
+        metrics = {key: row[key] for key in row.keys() if key not in ("id", "recorded_at") and row[key] is not None}
+        events.append({"id": row["id"], "recorded_at": row["recorded_at"], "metrics": metrics})
+    return {"events": events}
+
+
+@app.post("/api/events")
+def save_event():
+    payload = request.get_json(silent=True) or {}
+    metrics = payload.get("metrics")
+    error = validate_metrics(metrics, EVENT_FIELDS_BY_KEY)
+    if error:
+        return {"error": error}, 400
+
+    event_id = str(uuid.uuid4())
+    recorded_at = datetime.now(timezone.utc).isoformat()
+
+    # Column names come from EVENT_FIELDS_BY_KEY (validated above), not user input, so
+    # interpolating them into the SQL string here is safe from injection.
+    columns = ["id", "recorded_at"] + list(metrics.keys())
+    placeholders = ", ".join("?" for _ in columns)
+    column_list = ", ".join(f'"{c}"' for c in columns)
+    values = [event_id, recorded_at] + list(metrics.values())
+
+    with get_habits_db() as conn:
+        conn.execute(f"INSERT INTO events ({column_list}) VALUES ({placeholders})", values)
+    return {"status": "saved", "id": event_id}, 201
 
 
 @app.post("/api/notify")

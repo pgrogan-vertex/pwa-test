@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+
+{% block title %}Log an event{% endblock %}
+
+{% block extra_style %}
+    .card { text-align: left; }
+    h1 { font-size: 1.5rem; text-align: center; margin-bottom: 1.5rem; }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      font-size: 0.9rem;
+      color: #4a5568;
+      margin-bottom: 1rem;
+    }
+    .field input, .field textarea {
+      font-size: 1rem;
+      padding: 0.6rem 0.75rem;
+      border: 1px solid #cbd5e0;
+      border-radius: 8px;
+      font-family: inherit;
+      resize: vertical;
+    }
+    button[type="submit"] {
+      width: 100%;
+      padding: 0.75rem;
+      background: #4a90d9;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    button[type="submit"]:hover { background: #357abd; }
+    button[type="submit"]:disabled { background: #a0aec0; cursor: default; }
+    .status { font-size: 0.85rem; margin-top: 1rem; text-align: center; }
+    .status.success { color: #2f855a; }
+    .status.error { color: #c53030; }
+    .back-link { display: block; text-align: center; margin-top: 1rem; font-size: 0.85rem; color: #718096; }
+{% endblock %}
+
+{% block content %}
+  <div class="card">
+    <h1>Log an event</h1>
+    <form id="event-form">
+      <div id="event-fields"></div>
+      <button type="submit">Save</button>
+      <p id="event-status" class="status" style="display:none;"></p>
+    </form>
+    <a class="back-link" href="/">&larr; Back</a>
+  </div>
+{% endblock %}
+
+{% block extra_script %}
+  <script>
+    const eventForm = document.getElementById('event-form');
+    const eventFieldsEl = document.getElementById('event-fields');
+    const eventSaveBtn = eventForm.querySelector('button[type="submit"]');
+    const eventStatusEl = document.getElementById('event-status');
+    let eventFieldsByKey = {};
+
+    function renderEventForm() {
+      eventFieldsEl.innerHTML = Object.values(eventFieldsByKey).map(f => {
+        const required = f.required !== false;
+        const input = f.type === 'number'
+          ? `<input name="${f.key}" type="number" step="any" ${required ? 'required' : ''}>`
+          : `<textarea name="${f.key}" rows="3" ${required ? 'required' : ''}></textarea>`;
+        return `<label class="field">${f.label}${input}</label>`;
+      }).join('');
+    }
+
+    async function initEventForm() {
+      try {
+        const res = await fetch('/api/events/fields');
+        if (!res.ok) throw new Error(`fields fetch failed: ${res.status}`);
+        const { fields } = await res.json();
+        eventFieldsByKey = Object.fromEntries(fields.map(f => [f.key, f]));
+        renderEventForm();
+      } catch (err) {
+        console.error('Event form init failed:', err);
+        eventStatusEl.textContent = 'Failed to load form fields.';
+        eventStatusEl.className = 'status error';
+        eventStatusEl.style.display = 'block';
+      }
+    }
+
+    eventForm.addEventListener('submit', async e => {
+      e.preventDefault();
+      const metrics = {};
+      for (const [key, value] of new FormData(eventForm).entries()) {
+        const field = eventFieldsByKey[key];
+        if (field.type === 'number') {
+          metrics[key] = Number(value);
+        } else if (value.trim() !== '') {
+          metrics[key] = value;
+        }
+      }
+
+      eventSaveBtn.disabled = true;
+      eventSaveBtn.textContent = 'Saving…';
+      eventStatusEl.style.display = 'none';
+      try {
+        const res = await fetch('/api/events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ metrics })
+        });
+        if (!res.ok) throw new Error(`save failed: ${res.status}`);
+        eventForm.reset();
+        eventStatusEl.textContent = 'Saved.';
+        eventStatusEl.className = 'status success';
+        eventStatusEl.style.display = 'block';
+      } catch (err) {
+        console.error('Event save failed:', err);
+        eventStatusEl.textContent = 'Failed to save, try again.';
+        eventStatusEl.className = 'status error';
+        eventStatusEl.style.display = 'block';
+      } finally {
+        eventSaveBtn.disabled = false;
+        eventSaveBtn.textContent = 'Save';
+      }
+    });
+
+    initEventForm();
+  </script>
+{% endblock %}
