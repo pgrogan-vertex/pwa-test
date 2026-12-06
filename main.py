@@ -52,6 +52,8 @@ HABIT_FIELDS = [
     {"key": "nicotine", "label": "Nicotine (0-4)", "type": "number"},
     {"key": "rumination", "label": "Rumination (0-3)", "type": "number"},
     {"key": "exercise", "label": "Exercise (0-5)", "type": "number"},
+    {"key": "num_drinks", "label": "Number of drinks", "type": "number"},
+    {"key": "num_bowls", "label": "Number of bowls", "type": "number"},
     {"key": "notes", "label": "Notes", "type": "text", "required": False},
 ]
 HABIT_FIELDS_BY_KEY = {field["key"]: field for field in HABIT_FIELDS}
